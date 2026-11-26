@@ -137,7 +137,21 @@ def asset(a):
               el("Currency", a["currency"]),
               el("Country", a["country"]),
               el("Name", a["name"]),
-              el("AssetType", a["asset_type"]))
+              el("AssetType", a["asset_type"]),
+              asset_details(a["details"]))
+
+
+def asset_details(details):
+    """AssetDetails as stored by the loader (an XML column): written back as it came, with the
+    option's or future's underlyings, a bond's coupon and maturity, and so on."""
+    if not details:
+        return None
+    e = etree.fromstring(details)
+    for node in e.iter():   # drop the delivering file's indentation; put() indents anew
+        if node.text is not None and not node.text.strip():
+            node.text = None
+        node.tail = None
+    return e
 
 
 # ------------------------------------------------------------------ queries

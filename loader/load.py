@@ -238,12 +238,17 @@ def resolve_asset(cur, asset, supplier):
     cur.execute("SELECT asset_id FROM asset_identifier "
                 "WHERE (scheme, value) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
                 ([s for s, _ in keys], [v for _, v in keys]))
+    details = asset.find("AssetDetails")
+    details = etree.tostring(details, encoding="unicode") if details is not None else None
     if row := cur.fetchone():
         asset_id = row[0]
+        if details is not None:   # the latest delivery's terms win (e.g. a corrected strike)
+            cur.execute("UPDATE asset SET details = %s::xml WHERE asset_id = %s", (details, asset_id))
     else:
-        cur.execute("INSERT INTO asset (name, asset_type, currency, country) VALUES (%s, %s, %s, %s) "
-                    "RETURNING asset_id", (asset.findtext("Name"), asset.findtext("AssetType"),
-                                          asset.findtext("Currency"), asset.findtext("Country")))
+        cur.execute("INSERT INTO asset (name, asset_type, currency, country, details) "
+                    "VALUES (%s, %s, %s, %s, %s::xml) RETURNING asset_id",
+                    (asset.findtext("Name"), asset.findtext("AssetType"),
+                     asset.findtext("Currency"), asset.findtext("Country"), details))
         asset_id = cur.fetchone()[0]
     cur.executemany("INSERT INTO asset_identifier VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
                     [(asset_id, s, v) for s, v in keys])

@@ -84,6 +84,12 @@ jobs:
           set -e
           python export/export.py --fund "Multi Asset" --date 2025-10-31 --out out/multi-asset.xml
           tools/xsd11/validate.sh "$FUNDSXML_XSD" out/multi-asset.xml
+          # nothing lost on the way: every option and future still names its underlying
+          python -c "
+          from lxml import etree
+          bare = etree.parse('out/multi-asset.xml').xpath(
+              '//Asset[AssetType=\"OP\" or AssetType=\"FU\"][not(AssetDetails/*/Underlyings/Underlying)]/Name/text()')
+          assert not bare, f'derivatives without underlying: {bare}'"
 
       - name: AMEND round trip (correct the original delivery, load the correction)
         run: |

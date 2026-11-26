@@ -76,9 +76,12 @@ CREATE TABLE asset (
     name       text NOT NULL,
     asset_type text NOT NULL,                          -- FundsXML AssetType code: EQ, BO, SC, OP, FU, AC, ...
     currency   char(3) NOT NULL,
-    country    char(2)
+    country    char(2),
+    details    xml                                     -- AssetDetails as delivered (option, future, bond terms, ...)
 );
 COMMENT ON TABLE asset IS 'Securities and other instruments, with our own key. Found again via asset_identifier.';
+COMMENT ON COLUMN asset.details IS 'The instrument-specific AssetDetails block, kept as XML instead of shredded: '
+    'dozens of instrument types with their own fields, read as a whole and written back unchanged by the export.';
 
 CREATE TABLE asset_identifier (
     asset_id bigint NOT NULL REFERENCES asset,
