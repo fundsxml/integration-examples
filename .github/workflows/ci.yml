@@ -1,0 +1,104 @@
+name: CI
+
+# End to end on every push: load the realistic FundsXML 4.2.9 samples into PostgreSQL,
+# load them again (must be skipped), export one fund, validate the export with XSD 1.1,
+# correct it with an AMEND and check that every portfolio still reconciles.
+# No untrusted event data (issue/PR text) is used in any run: step.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  end-to-end:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fundsxml
+          POSTGRES_PASSWORD: fundsxml
+          POSTGRES_DB: fundsxml
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U fundsxml -d fundsxml"
+          --health-interval 2s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://fundsxml:fundsxml@localhost:5432/fundsxml
+      PGHOST: localhost
+      PGUSER: fundsxml
+      PGPASSWORD: fundsxml
+      PGDATABASE: fundsxml
+      FUNDSXML_XSD: schemas/4.2.9/FundsXML.xsd
+      EXAMPLES: https://raw.githubusercontent.com/fundsxml/examples/main/FundsXML_Files/4.2.9/realistic
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # Java runs the XSD 1.1 validator (Xerces-J), see tools/xsd11/.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch the FundsXML 4.2.9 schema (official release)
+        run: |
+          set -e
+          mkdir -p schemas/4.2.9
+          curl -sSLf -o schemas/4.2.9/FundsXML.xsd \
+            https://github.com/fundsxml/schema/releases/download/4.2.9/FundsXML.xsd
+          if grep -q 'xmldsig-core-schema\.xsd' schemas/4.2.9/FundsXML.xsd; then
+            curl -sSLf -o schemas/4.2.9/xmldsig-core-schema.xsd \
+              https://github.com/fundsxml/schema/releases/download/4.2.9/xmldsig-core-schema.xsd
+          fi
+
+      - name: Fetch the realistic samples from fundsxml/examples
+        run: |
+          set -e
+          mkdir -p examples
+          for f in Global-Equity-Fund Euro-Bond-Fund Multi-Asset-Derivatives-Fund Fund-of-Funds; do
+            curl -sSLf -o "examples/${f}_2025-10.xml" "$EXAMPLES/${f}_2025-10.xml"
+          done
+
+      - name: Create the database schema
+        run: psql -v ON_ERROR_STOP=1 -q -f db/schema.sql
+
+      - name: Load all samples (validate, load, reconcile, release)
+        run: python loader/load.py --release examples/
+
+      - name: Load again - every file must be skipped (idempotency)
+        run: |
+          python loader/load.py examples/ 2>&1 | tee second-run.log
+          test "$(grep -c 'skipped: already loaded' second-run.log)" -eq 4
+          ! grep -q 'register   delivery' second-run.log
+
+      - name: Export the Multi-Asset fund and validate it (XSD 1.1)
+        run: |
+          set -e
+          python export/export.py --fund "Multi Asset" --date 2025-10-31 --out out/multi-asset.xml
+          tools/xsd11/validate.sh "$FUNDSXML_XSD" out/multi-asset.xml
+
+      - name: AMEND round trip (correct the original delivery, load the correction)
+        run: |
+          set -e
+          assets_before=$(psql -Atc "SELECT count(*) FROM asset")
+          python export/export.py --fund "Multi Asset" --date 2025-10-31 \
+            --amend EXAMPLE-MULTI-ASSET-DERIVATIVES-FUND-2025-10 --out out/multi-asset-amend.xml
+          python loader/load.py --release out/multi-asset-amend.xml
+          # the correction must find the same assets again, not create new ones
+          test "$(psql -Atc "SELECT count(*) FROM asset")" -eq "$assets_before"
+
+      - name: Example queries and reconciliation (fails on any mismatch)
+        run: |
+          set -e
+          for q in deliveries positions_by_value nav_history reconciliation; do
+            echo "== queries/$q.sql"
+            psql -v ON_ERROR_STOP=1 -f "queries/$q.sql"
+          done

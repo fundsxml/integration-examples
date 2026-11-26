@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+tools/xsd11/lib/
+schemas/
+examples/
+out/
+.env
